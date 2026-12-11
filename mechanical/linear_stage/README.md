@@ -1,9 +1,12 @@
-# 线轨机械资料状态
+# 线轨机械资料
 
-截至2026-11-24，未收到可确认对应实物的滑台原生CAD、STEP/STL、原厂尺寸图或安装孔图。本目录只有资料状态说明，不放机械臂模型冒充滑台CAD，也不从商品图猜尺寸。
+- [线轨实测尺寸及原始照片（2026-11-24）](measurements/2026-11-24/)：滑块、导杆等读数及建模交接说明。保留原始读数，不将孔边距离当作孔中心距；尚无原厂整套滑台CAD。
+- [控制板外壳（2026-11-30）](control_board_enclosure/2026-11-30/)：封闭版、上盖开孔调试版的STEP和原始外壳包，含PCB三维模型及多视图。closed为选定的第三版，debug-cover为便于改线序的开孔版。
+- [线轨—观察机械臂转接件（2026-12-03）](observer_arm_adapter/2026-12-03/)：source保留SOLIDWORKS装配与依赖零件，另附STEP、STL、3MF和9个视图。Generic 3MF将转接板与底部夹块分开放置，单位mm，保留零件原尺寸；不是原装配位置。
+- [观察机械臂夹爪及相机支架](../observer_arm/gripper_camera_mount/README.md)：原生模型、STEP与打印文件已在仓库中。
+- [机械臂主体参考模型](../upstream/community_robot_arm/CAD%20Files/robot_arm.step)：沿用上游资料及许可证，不代表现有整机尺寸已完成复核。
 
-采购来源：https://m.tb.cn/h.jPBVUNk?tk=7tkJ63pNKF4 ，标签为42步进电机带编码器滑台套件，出处为总任务2.1。该链接是采购参考，不等于模型文件；本次页面正文无法直接读取。
+转接件仍待调整：接近开关需粘贴金属铁片作为触发目标，触发距离很近，需要调整铁片位置和间距；后续由赵岩松自行调整，尚未完成整体实物试装确认。文件对应原方案，不表示这些修改已经完成。STEP与3MF尚未确认能在用户的Fusion环境成功导入。
 
-实际型号、接线和已知参数见../../hardware/linear_stage/specifications.md及inventory.json。滑台长宽高、有效行程、导程、安装孔尺寸仍待厂家文件或量具测量。收到真实机械文件后在本目录按版本归档，登记来源、适配实物和SHA256；无资料时不创建虚构模型。
-
-现有实物照片为../../docs/assets/readme/linear-stage.jpg，来源见../../docs/assets/readme/README.md；保留该实物资料，但它不是CAD或量具尺寸记录。用户确认尺寸与原文件后续补齐。
+接入与测试说明：https://f1829ryac0m.feishu.cn/docx/GkRcdIMzYopDcHxjl7yc2EIQnm8
+安装建模资料：https://f1829ryac0m.feishu.cn/docx/Pbj4d5tpNoxFXwxdIdqcJo8ynaf
