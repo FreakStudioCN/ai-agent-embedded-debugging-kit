@@ -8,5 +8,7 @@ ENA=GPIO1、DIR=GPIO2、PUL=GPIO3；上电高电平为空闲逻辑0。
 限位停止必须先终止RMT脉冲输出并将PUL恢复高电平，再短时锁轴；
 100ms后断开继电器，ENA保持高；不得仅断继电器而继续发送脉冲。
 
-上述板级控制由firmware/linear_stage/main.py实现；导入本包不配置硬件。
+LinearStage提供板级控制；导入本包不配置硬件，创建实例后初始化。
 """
+
+from .controller import LinearStage
