@@ -105,7 +105,7 @@ Frame/evidence identifiers connect the paths. Image metadata records PC receipt 
 | Integrated motion PCB | ESP32-C3, multi-axis stepper/servo controller design track | [Controller](docs/components/stepper_servo_controller.md) |
 | WS2812 illumination | Prototype/reference material exists; suite integration remains planned | [Lighting](docs/components/lighting.md) |
 | Voltage/current/power and switching | Measurement and device power-cycling design; no integrated measurement API delivery claimed | [Power](docs/components/power_meter.md) |
-| MLX90640 thermal imaging | Planned temperature-matrix acquisition and host heatmap workflow | [Thermal](docs/components/thermal.md) |
+| MLX90640 thermal imaging | Single-board capture, region statistics and host heatmaps tested on ESP32-C3 | [Thermal](docs/components/thermal.md) |
 | USB microphone array and audio | Planned direct PC connection and recording/playback tools | [Audio](docs/components/audio.md) |
 | Experiment traces | JSONL events, visual streams, video and recovery tools; historical experiments require their original device setup | [Historical PoCs](examples/historical_poc/README.md) |
 

@@ -9,6 +9,6 @@
 |WS2812灯光|规划；包含灯光供电开关及保护|[lighting](lighting.md)|
 |USB/电池功耗与电源控制|规划；电压电流功率能量及负载断电重启待实现|[power_meter](power_meter.md)|
 |USB音频|规划；成熟USB麦克风/扬声器由PC访问|[audio](audio.md)|
-|MLX90640热成像|规划；温度矩阵、传感器驱动和PC热图待实现|[thermal](thermal.md)|
+|MLX90640热成像|单板实测温度矩阵、区域测温、连续采集和电脑端热图|[thermal](thermal.md)|
 
 绿色机械臂与桌面搭子为[历史PoC](../../examples/historical_poc/README.md)，不属于必装组件。

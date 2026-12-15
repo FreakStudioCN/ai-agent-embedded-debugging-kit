@@ -105,7 +105,7 @@ flowchart LR
 | 综合运动 PCB | ESP32-C3、多轴步进和舵机控制方案 | [控制板](docs/components/stepper_servo_controller.md) |
 | WS2812 补光 | 已有原型/参考素材，套装集成仍规划 | [灯光](docs/components/lighting.md) |
 | 电压/电流/功率及电源开关 | 测量和断电重启方案，未宣称交付整合测量 API | [功率计](docs/components/power_meter.md) |
-| MLX90640 | 温度矩阵采集与电脑热图流程仍规划 | [热成像](docs/components/thermal.md) |
+| MLX90640 | 已在 ESP32-C3 单板实测温度矩阵采集、区域测温和电脑端热图 | [热成像](docs/components/thermal.md) |
 | USB 麦克风阵列和音频 | 规划直接接入电脑并提供录音/播放工具 | [音频](docs/components/audio.md) |
 | 实验记录 | 已有 JSONL、视觉流、录像和恢复工具；历史实验依赖原设备环境 | [历史 PoC](examples/historical_poc/README.md) |
 

@@ -1,0 +1,33 @@
+{
+  "controller_model": "ESP32-C3 SuperMini",
+  "firmware": "ESP32_GENERIC_C3-20260824-v1.29.0.bin",
+  "sensor_model": "MLX90640BAB",
+  "power": "3V3 -> VIN, GND -> GND",
+  "i2c": {
+    "bus": 0,
+    "scl_gpio": 3,
+    "sda_gpio": 4,
+    "frequency_hz": 400000,
+    "address_7bit": "0x33"
+  },
+  "usb": {
+    "vid": "0x303A",
+    "pid": "0x1001",
+    "interface": 0,
+    "port_selection": "auto"
+  },
+  "frame": {
+    "protocol": "MLX1",
+    "width": 32,
+    "height": 24,
+    "unit": "degC",
+    "encoding": "hex-encoded little-endian float32",
+    "subpages_per_second": 4,
+    "capture_timeout_ms": 1800
+  },
+  "host_defaults": {
+    "timeout_s": 5,
+    "emissivity": 0.95,
+    "alarm_threshold_c": null
+  }
+}
