@@ -5,13 +5,39 @@ Finite 32-pulse batches keep interruption bounded to the current batch.
 """
 
 
+def _validate_pulses(pulses):
+    if type(pulses) is not int or not 800 <= pulses <= 300000:
+        raise ValueError('pulses must be an integer in 800..300000')
+
+
+def _period_us(index, pulses):
+    if index < 400:
+        return 625 - (562 * index // 399)
+    if index >= pulses - 400:
+        return 625 - (562 * (pulses - 1 - index) // 399)
+    return 63
+
+
 def make_profile(pulses=3200):
-    """800..32000 pulses, 400-pulse ramps, 10us HIGH, peak period 63us."""
-    if type(pulses) is not int or not 800 <= pulses <= 32000:
-        raise ValueError('pulses must be an integer in 800..32000')
-    ramp = tuple(625 - (562 * i // 399) for i in range(400))
-    periods = ramp + (63,) * (pulses - 800) + tuple(ramp[i] for i in range(399, -1, -1))
-    return tuple(duration for period in periods for duration in (10, period - 10))
+    """Offline timing plan; runtime uses shared batches to bound waveform memory."""
+    _validate_pulses(pulses)
+    return tuple(duration for i in range(pulses)
+                 for duration in (10, _period_us(i, pulses) - 10))
+
+
+def make_batches(pulses=3200):
+    """Reuse steady waveform; only ramp/tail batches need distinct tuples."""
+    _validate_pulses(pulses)
+    steady = (10, 53) * 32
+    batches = []
+    for start in range(0, pulses, 32):
+        end = min(start + 32, pulses)
+        if start >= 400 and end <= pulses - 400 and end - start == 32:
+            batches.append(steady)
+        else:
+            batches.append(tuple(duration for i in range(start, end)
+                                 for duration in (10, _period_us(i, pulses) - 10)))
+    return tuple(batches)
 
 
 def run(direction_level=0, pulses=3200):
@@ -22,19 +48,18 @@ def run(direction_level=0, pulses=3200):
     import gc
     from machine import Pin
     from esp32 import RMT
-    waveform = make_profile(pulses)
-    batches = tuple(waveform[i:i + 64] for i in range(0, len(waveform), 64))
+    batches = make_batches(pulses)
     gc.collect()
     pulse = Pin(3, Pin.OUT, value=0)
     ena = Pin(1, Pin.OUT, value=0)
     direction = Pin(2, Pin.OUT, value=direction_level)
-    rmt = RMT(0, pin=pulse, clock_div=80, idle_level=0)
     submitted = completed = 0
     pending = False
     print('REQUEST_300_RPM', 'direction', direction_level, 'pulses', pulses,
-          'peak_period_us', 63, 'programmed_us', sum(waveform))
-    began = time.ticks_ms()
+          'peak_period_us', 63, 'programmed_us', sum(sum(batch) for batch in batches))
+    rmt = RMT(0, pin=pulse, clock_div=80, idle_level=0)
     try:
+        began = time.ticks_ms()
         time.sleep_us(1000)
         for batch in batches:
             # 发生发送异常时保留在途状态，不假定没有产生脉冲。
@@ -52,11 +77,14 @@ def run(direction_level=0, pulses=3200):
               'elapsed_ms', time.ticks_diff(time.ticks_ms(), began))
     finally:
         # 无后续提交；最多等待当前有限批次。异常状态不能当作机械停稳。
-        idle = rmt.wait_done(timeout=50)
-        if idle:
-            rmt.deinit()
-            pulse.init(Pin.OUT, value=0)
-        ena.value(0)
+        try:
+            idle = not pending or rmt.wait_done(timeout=50)
+        finally:
+            try:
+                rmt.deinit()
+            finally:
+                ena.value(0)
+                pulse.init(Pin.OUT, value=0)
         print('FINAL', 'rmt_idle', idle, 'ENA', ena.value(),
               'submitted', submitted, 'completed_confirmed', completed,
               'physical_position', 'unknown')

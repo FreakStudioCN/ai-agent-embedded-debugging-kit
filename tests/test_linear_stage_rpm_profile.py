@@ -30,6 +30,45 @@ class RPMProfileTests(unittest.TestCase):
         self.assertEqual(len(waveform), 64000)
         self.assertEqual(sum(waveform), 2241198)
         self.assertEqual(len(waveform) // 64, 1000)
-        for pulses in (True, 799, 32001, 32000.0):
+        for pulses in (True, 799, 300001, 300000.0):
             with self.subTest(pulses=pulses), self.assertRaises(ValueError):
                 module.make_profile(pulses)
+
+    def test_60000_pulse_profile_count_and_duration(self):
+        path = Path(__file__).resolve().parents[1] / 'firmware/linear_stage/rpm_300_test.py'
+        spec = importlib.util.spec_from_file_location('rpm_60000', path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        waveform = module.make_profile(60000)
+        self.assertEqual(len(waveform), 120000)
+        self.assertEqual(sum(waveform), 4005198)
+        self.assertEqual(len(waveform) // 64, 1875)
+        self.assertTrue(all(value >= 53 for value in waveform[1::2]))
+
+    def test_120000_pulse_profile_count_and_duration(self):
+        path = Path(__file__).resolve().parents[1] / 'firmware/linear_stage/rpm_300_test.py'
+        spec = importlib.util.spec_from_file_location('rpm_120000', path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        waveform = module.make_profile(120000)
+        self.assertEqual(len(waveform), 240000)
+        self.assertEqual(sum(waveform), 7785198)
+        self.assertEqual(len(waveform) // 64, 3750)
+        self.assertTrue(all(value >= 53 for value in waveform[1::2]))
+
+    def test_shared_batches_exactly_match_profiles_and_large_count(self):
+        path = Path(__file__).resolve().parents[1] / 'firmware/linear_stage/rpm_300_test.py'
+        spec = importlib.util.spec_from_file_location('rpm_batches', path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        for pulses in (800, 801, 3200, 32001):
+            batches = module.make_batches(pulses)
+            self.assertEqual(tuple(v for batch in batches for v in batch), module.make_profile(pulses))
+            self.assertTrue(all(len(batch) <= 64 and len(batch) % 2 == 0 for batch in batches))
+        batches = module.make_batches(300000)
+        self.assertEqual(sum(len(batch) // 2 for batch in batches), 300000)
+        self.assertEqual(sum(sum(batch) for batch in batches), 19125198)
+        self.assertLessEqual(len(set(id(batch) for batch in batches)), 28)
+        for bad in (True, 799, 300001):
+            with self.assertRaises(ValueError):
+                module.make_batches(bad)
