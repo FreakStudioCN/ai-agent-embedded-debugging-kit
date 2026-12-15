@@ -108,14 +108,18 @@ class TB6600:
                 'pulse_completion_source': 'rmt', 'pending_pulse': self._active}
 
     def deinit(self):
-        """Release resources only when no pulse is pending; explicitly drops torque."""
+        """Drop torque before releasing a faulted RMT with uncertain output."""
         if self._state == 'closed':
             return
-        if self._active:
+        if self._state == 'fault':
+            self._ena.value(1 - self._enable_level)
+        elif self._active:
             raise RuntimeError('stop and wait for pulse completion before deinit')
         try:
             self._rmt.deinit()
         finally:
+            self._active = False
+            self._active_pulses = 0
             self._pulse.value(0)
             self._ena.value(1 - self._enable_level)
             self._state = 'closed'

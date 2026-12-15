@@ -127,13 +127,17 @@ class LinearStage:
         if self._target_limit.value() == 0:
             self._finish('limit')
             return self.get_status()
-        self.direction.value(1 - dir)
-        self.pulse.value(1)
-        self.ena.value(0)
-        self.relay.value(1)
-        self._ready_at = time.ticks_add(time.ticks_ms(), 500)
-        self._state = 'starting'
-        return self.get_status()
+        try:
+            self.direction.value(1 - dir)
+            self.pulse.value(1)
+            self.ena.value(0)
+            self.relay.value(1)
+            self._ready_at = time.ticks_add(time.ticks_ms(), 500)
+            self._state = 'starting'
+            return self.get_status()
+        except BaseException:
+            self._finish('error')
+            raise
 
     def update(self):
         """Service one finite RMT batch without waiting for its completion."""
@@ -149,6 +153,9 @@ class LinearStage:
                 self._reason = 'opposite_limit'
             if self._active:
                 if not self._rmt.wait_done(timeout=0):
+                    if time.ticks_diff(time.ticks_ms(), self._batch_started_at) >= 50:
+                        self._finish('rmt_timeout')
+                        return False
                     return True
                 self._sent += self._active_pulses
                 self._active_pulses = 0
@@ -166,13 +173,13 @@ class LinearStage:
                 self._start_invalid = self.encoder_invalid
                 self._rmt = self._RMT(0, pin=self.pulse, clock_div=80, idle_level=1)
                 self._state = 'running'
-            batch = min(max(1, min(8, self._frequency_hz // 1000)),
-                        self._requested - self._sent)
             start_hz = min(200, self._frequency_hz)
             hz = start_hz + (self._frequency_hz - start_hz) * min(self._sent, 400) // 400
+            batch = min(max(1, min(8, hz // 1000)), self._requested - self._sent)
             period_us = (1000000 + hz // 2) // hz
             self._active_pulses = batch
             self._active = True
+            self._batch_started_at = time.ticks_ms()
             self._rmt.write_pulses((10, period_us - 10) * batch, 0)
             return True
         except BaseException:
@@ -183,15 +190,17 @@ class LinearStage:
         self._reason = reason
         self._state = reason
         try:
+            if reason in ('rmt_timeout', 'error'):
+                self.relay.value(0)
             if self._rmt is not None:
                 self._rmt.deinit()
         finally:
             self._rmt = None
             self._active = False
             self._active_pulses = 0
-            self.pulse.init(self._Pin.OUT, value=1)
-            self.ena.value(1)
             try:
+                self.pulse.init(self._Pin.OUT, value=1)
+                self.ena.value(1)
                 if reason in ('limit', 'opposite_limit') and self.relay.value():
                     time.sleep_ms(BRAKE_MS)
             finally:
@@ -202,8 +211,12 @@ class LinearStage:
         if self.busy:
             if self._reason is None:
                 self._reason = 'stopped'
-            while self.update():
-                time.sleep_us(50)
+            try:
+                while self.update():
+                    time.sleep_us(50)
+            finally:
+                if self.busy:
+                    self._finish('stopped')
         return self.get_status()
 
     def move(self, pulses, dir=0, frequency_hz=DEFAULT_FREQUENCY_HZ):
