@@ -87,11 +87,14 @@ class MLX90640:
         write(0x800D, ctrl | (0x1000 if self.chess else 0))
         self.res = 2.0 ** (((e[56] >> 12) & 3) - ((ctrl >> 10) & 3))
 
+        self.pages = (bytearray(1664), bytearray(1664))
+        self.tx_frame = None
+
     def capture(self):
         start = ticks_ms()
-        pages = [None, None]
+        seen = 0
         write(0x8000, 0x30)
-        while None in pages:
+        while seen != 3:
             if ticks_diff(ticks_ms(), start) > 1800:
                 raise OSError("subpage timeout")
             status = word(0x8000)
@@ -99,11 +102,12 @@ class MLX90640:
                 sleep_ms(5)
                 continue
             write(0x8000, 0x30)
-            raw = read(0x0400, 832)
+            page = status & 1
+            bus.readfrom_mem_into(ADDR, 0x0400, self.pages[page], addrsize=16)
             if word(0x8000) & 8:
                 raise OSError("frame overrun")
-            pages[status & 1] = raw
-        return pages
+            seen |= 1 << page
+        return self.pages
 
     def convert(self, raw, page, result, emissivity):
         def sample(i):
@@ -139,8 +143,9 @@ class MLX90640:
                 raise ValueError("invalid temperature")
             result[p] = t
 
-    def frame(self, emissivity):
-        result = array('f', [0.0] * 768)
+    def frame(self, emissivity, result=None):
+        if result is None:
+            result = array('f', [0.0] * 768)
         for page, raw in enumerate(self.capture()):
             self.convert(raw, page, result, emissivity)
         for p in self.bad:
@@ -155,15 +160,20 @@ def status():
     return "MLX90640", hexlify(unique_id()).decode(), ADDR in bus.scan(), sequence
 
 
-def read_frame(emissivity=0.95):
+def read_frame(emissivity=0.95, *, _stream=False):
     global camera, sequence
     if camera is None:
         camera = MLX90640()
-    frame = camera.frame(emissivity)
+    frame = camera.frame(emissivity, camera.tx_frame if _stream else None)
+    if _stream:
+        camera.tx_frame = frame
     sequence += 1
     return frame
 
 
 def send(emissivity):
-    frame = read_frame(emissivity)
-    print("MLX1", sequence, ticks_ms(), hexlify(frame).decode())
+    frame = memoryview(read_frame(emissivity, _stream=True))
+    print("MLX1", sequence, ticks_ms(), end=" ")
+    for start in range(0, 768, 64):
+        print(hexlify(frame[start:start + 64]).decode(), end="")
+    print()
