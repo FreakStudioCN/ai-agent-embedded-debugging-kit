@@ -4,6 +4,15 @@ No position feedback, homing, millimetre motion or emergency stop is implied.
 Call update() frequently. RMT submissions are finite batches, at most about 20ms at high rates.
 """
 
+import time
+
+
+def _ticks_ms():
+    if hasattr(time, 'ticks_ms'):
+        return time.ticks_ms()
+    return int(time.monotonic() * 1000)
+
+
 __version__ = '0.3.2'
 __license__ = 'MIT'
 
@@ -69,6 +78,12 @@ class TB6600:
         try:
             if self._active:
                 if not self._rmt.wait_done(timeout=0):
+                    now = _ticks_ms()
+                    elapsed = (time.ticks_diff(now, self._started_at)
+                               if hasattr(time, 'ticks_diff') else now - self._started_at)
+                    if elapsed >= 50:
+                        self._ena.value(1 - self._enable_level)
+                        raise OSError('RMT batch timeout')
                     return self.status()
                 self._active = False
                 self._completed += self._active_pulses
@@ -82,6 +97,7 @@ class TB6600:
                 self._remaining -= self._active_pulses
                 self._submitted += self._active_pulses
                 self._active = True
+                self._started_at = _ticks_ms()
                 self._rmt.write_pulses(self._durations * self._active_pulses, 1)
                 self._state = 'running'
             else:
