@@ -5,6 +5,8 @@ ENA实际低电平允许运动，高电平用于短时制动，不能统一取�
 dir=0右（GPIO2高）、dir=1左（GPIO2低）；PUL空闲高、低脉冲10us。
 限位后先结束脉冲输出，再制动100ms，最后断开继电器。
 输入外部上拉、触发低；编码器计数尚未标定为毫米位置。
+三路接近开关下降沿中断锁存事件，主循环执行限位停机及制动。
+发脉冲期间编码器计数连续200ms不变时停机，检测时长可配置。
 """
 
 import time
@@ -22,12 +24,15 @@ class LinearStage:
     update() returns True while busy; stop() stops before returning.
     """
 
-    def __init__(self):
+    def __init__(self, encoder_timeout_ms=200):
+        if type(encoder_timeout_ms) is not int or encoder_timeout_ms <= 0:
+            raise ValueError('encoder_timeout_ms must be a positive integer')
         from machine import Pin
         from esp32 import RMT
 
         self._Pin = Pin
         self._RMT = RMT
+        self.encoder_timeout_ms = encoder_timeout_ms
         self.relay = Pin(8, Pin.OUT, value=0)
         self.pulse = Pin(3, Pin.OUT, value=1)
         self.direction = Pin(2, Pin.OUT, value=1)
@@ -54,9 +59,19 @@ class LinearStage:
         self._start_encoder = 0
         self._start_invalid = 0
         self._home_seen = False
+        self._limit_event = None
         trigger = Pin.IRQ_RISING | Pin.IRQ_FALLING
-        self.enc_a.irq(trigger=trigger, handler=self._encoder_edge)
-        self.enc_b.irq(trigger=trigger, handler=self._encoder_edge)
+        self._irq_pins = (self.enc_a, self.enc_b, self.left, self.home, self.right)
+        for i, pin in enumerate(self._irq_pins):
+            try:
+                if i < 2:
+                    pin.irq(trigger=trigger, handler=self._encoder_edge)
+                else:
+                    pin.irq(trigger=Pin.IRQ_FALLING, handler=self._proximity_edge)
+            except BaseException:
+                for registered in self._irq_pins[:i]:
+                    registered.irq(handler=None)
+                raise
 
     @property
     def busy(self):
@@ -72,6 +87,16 @@ class LinearStage:
             self.encoder_invalid += changed == 3
             self._encoder_state = new
 
+    def _proximity_edge(self, pin):
+        if not self.busy:
+            return
+        if pin is self.home:
+            self._home_seen = True
+        elif pin is self._target_limit:
+            self._limit_event = 'limit'
+        elif self._limit_event != 'limit':
+            self._limit_event = 'opposite_limit'
+
     def read_inputs(self):
         """Return active flags after board input level conversion."""
         return {'left': self.left.value() == 0,
@@ -80,10 +105,11 @@ class LinearStage:
 
     def get_status(self):
         return {'state': self._state, 'busy': self.busy,
-                'reason': self._reason, 'pulses': self._sent,
+                'reason': self._limit_event or self._reason, 'pulses': self._sent,
                 'requested_pulses': self._requested,
                 'pending_pulses': self._active_pulses,
                 'dir': self._dir, 'frequency_hz': self._frequency_hz,
+                'encoder_timeout_ms': self.encoder_timeout_ms,
                 'encoder': self.encoder_count,
                 'encoder_delta': self.encoder_count - self._start_encoder,
                 'encoder_a_edges': self.encoder_a_edges,
@@ -123,6 +149,7 @@ class LinearStage:
         self._target_limit = self.right if dir == 0 else self.left
         self._opposite_limit = self.left if dir == 0 else self.right
         self._opposite_cleared = self._opposite_limit.value() == 1
+        self._limit_event = None
         self._home_seen = self.home.value() == 0
         if self._target_limit.value() == 0:
             self._finish('limit')
@@ -144,13 +171,22 @@ class LinearStage:
         if not self.busy:
             return False
         try:
-            self._home_seen |= self.home.value() == 0
+            if self.home.value() == 0:
+                self._home_seen = True
             if self._target_limit.value() == 0:
-                self._reason = 'limit'
+                self._limit_event = 'limit'
             if self._opposite_limit.value() == 1:
                 self._opposite_cleared = True
-            elif self._opposite_cleared and self._reason != 'limit':
-                self._reason = 'opposite_limit'
+            elif self._opposite_cleared and self._limit_event != 'limit':
+                self._limit_event = 'opposite_limit'
+            if self._state == 'running' and self._reason is None:
+                now = time.ticks_ms()
+                count = self.encoder_count
+                if count != self._last_encoder:
+                    self._last_encoder = count
+                    self._encoder_changed_at = now
+                elif time.ticks_diff(now, self._encoder_changed_at) >= self.encoder_timeout_ms:
+                    self._reason = 'encoder_stalled'
             if self._active:
                 if not self._rmt.wait_done(timeout=0):
                     if time.ticks_diff(time.ticks_ms(), self._batch_started_at) >= 50:
@@ -160,7 +196,7 @@ class LinearStage:
                 self._sent += self._active_pulses
                 self._active_pulses = 0
                 self._active = False
-            if self._reason is not None:
+            if self._limit_event or self._reason is not None:
                 self._finish(self._reason)
                 return False
             if self._sent == self._requested:
@@ -172,11 +208,16 @@ class LinearStage:
                 self._start_encoder = self.encoder_count
                 self._start_invalid = self.encoder_invalid
                 self._rmt = self._RMT(0, pin=self.pulse, clock_div=80, idle_level=1)
+                self._last_encoder = self.encoder_count
+                self._encoder_changed_at = time.ticks_ms()
                 self._state = 'running'
             start_hz = min(200, self._frequency_hz)
             hz = start_hz + (self._frequency_hz - start_hz) * min(self._sent, 400) // 400
             batch = min(max(1, min(8, hz // 1000)), self._requested - self._sent)
             period_us = (1000000 + hz // 2) // hz
+            if self._limit_event or self._reason is not None:
+                self._finish(self._reason)
+                return False
             self._active_pulses = batch
             self._active = True
             self._batch_started_at = time.ticks_ms()
@@ -187,9 +228,13 @@ class LinearStage:
             raise
 
     def _finish(self, reason):
-        self._reason = reason
-        self._state = reason
         try:
+            self._state = 'stopping'
+            if reason not in ('error', 'rmt_timeout') and self._limit_event:
+                reason = self._limit_event
+            self._state = reason
+            self._reason = reason
+            self._limit_event = None
             if reason in ('rmt_timeout', 'error'):
                 self.relay.value(0)
             if self._rmt is not None:
@@ -231,7 +276,9 @@ class LinearStage:
         return self.get_status()
 
     def deinit(self):
-        self.stop()
-        self.enc_a.irq(handler=None)
-        self.enc_b.irq(handler=None)
-        self._state = 'closed'
+        try:
+            self.stop()
+        finally:
+            self._state = 'closed'
+            for pin in self._irq_pins:
+                pin.irq(handler=None)
