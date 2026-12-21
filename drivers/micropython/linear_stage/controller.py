@@ -15,6 +15,7 @@ import time
 DEFAULT_FREQUENCY_HZ = 8000
 BRAKE_MS = 100
 ENCODER_FILTER_NS = 1000
+LIMIT_RELEASE_MS = 10
 
 
 class LinearStage:
@@ -80,7 +81,43 @@ class LinearStage:
         elif pin is self._target_limit:
             self._limit_event = 'limit'
         elif self._limit_event != 'limit':
+            self._opposite_edge()
+
+    def _opposite_edge(self):
+        # Only a limit already active at departure can bounce on release.
+        now = time.ticks_ms()
+        if (self._opposite_cleared or self._state != 'running' or
+                (self._release_since is not None and
+                 time.ticks_diff(now, self._release_since) >= LIMIT_RELEASE_MS)):
             self._limit_event = 'opposite_limit'
+        else:
+            self._release_since = None
+            if self._bounce_since is None:
+                self._bounce_since = now
+
+    def _check_release(self):
+        if self._limit_event:
+            return
+        high = self._opposite_limit.value()
+        if self._opposite_cleared:
+            if not high:
+                self._limit_event = 'opposite_limit'
+            return
+        now = time.ticks_ms()
+        if self._bounce_since is not None:
+            elapsed = time.ticks_diff(now, self._bounce_since)
+            if elapsed >= 2 * LIMIT_RELEASE_MS or (not high and elapsed >= LIMIT_RELEASE_MS):
+                self._limit_event = 'opposite_limit'
+                return
+        since = self._release_since
+        if high:
+            if since is None:
+                self._release_since = now
+            elif time.ticks_diff(now, since) >= LIMIT_RELEASE_MS and self._release_since == since:
+                self._opposite_cleared = True
+                self._bounce_since = None
+        elif since is not None:
+            self._opposite_edge()
 
     def read_inputs(self):
         """Return active flags after board input level conversion."""
@@ -129,6 +166,8 @@ class LinearStage:
         self._target_limit = self.right if dir == 0 else self.left
         self._opposite_limit = self.left if dir == 0 else self.right
         self._opposite_cleared = self._opposite_limit.value() == 1
+        self._release_since = None
+        self._bounce_since = None
         self._limit_event = None
         self._home_seen = self.home.value() == 0
         if self._target_limit.value() == 0:
@@ -155,10 +194,7 @@ class LinearStage:
                 self._home_seen = True
             if self._target_limit.value() == 0:
                 self._limit_event = 'limit'
-            if self._opposite_limit.value() == 1:
-                self._opposite_cleared = True
-            elif self._opposite_cleared and self._limit_event != 'limit':
-                self._limit_event = 'opposite_limit'
+            self._check_release()
             if self._state == 'running' and self._reason is None:
                 now = time.ticks_ms()
                 count = self.encoder_count
@@ -179,6 +215,8 @@ class LinearStage:
             if self._limit_event or self._reason is not None:
                 self._finish(self._reason)
                 return False
+            if self._bounce_since is not None:
+                return True
             if self._sent == self._requested:
                 self._finish('complete')
                 return False
@@ -197,6 +235,8 @@ class LinearStage:
             if self._limit_event or self._reason is not None:
                 self._finish(self._reason)
                 return False
+            if self._bounce_since is not None:
+                return True
             self._active_pulses = batch
             self._active = True
             self._batch_started_at = time.ticks_ms()
