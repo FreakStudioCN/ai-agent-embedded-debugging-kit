@@ -45,7 +45,7 @@ $('connection').textContent=(current.connected?'已连接 ':'未连接 ')+curren
 for(const id of ['go','left','right','zero','slider'])$(id).disabled=busy||!current.connected;
 if(!dragging&&!busy)$('slider').value=current.position;
 $('carriage').style.left=Math.max(0,Math.min(100,current.position/Number($('slider').max)*100))+'%';
-$('sent').textContent=fmt(s.pulses);$('total').textContent=fmt(current.total);$('encoder').textContent=fmt(s.encoder);$('delta').textContent=fmt(s.encoder_delta);$('invalid').textContent=fmt(s.encoder_invalid);$('relay').textContent=s.relay_on?'吸合':'断开';
+$('sent').textContent=fmt(s.pulses);$('total').textContent=fmt(current.total);$('encoder').textContent=fmt(s.encoder);$('delta').textContent=fmt(s.encoder_delta);$('invalid').textContent=s.encoder_invalid==null?'N/A':fmt(s.encoder_invalid);$('relay').textContent=s.relay_on?'吸合':'断开';
 $('progress').max=s.requested_pulses||1;$('progress').value=s.pulses||0;$('task').textContent=`本次 ${fmt(s.pulses)} / ${fmt(s.requested_pulses)} pulse`;
 $('watchdog').textContent='编码器停变保护：'+(s.encoder_timeout_ms||200)+' ms';
 $('sensors').innerHTML=[['left','左限位'],['home','中位'],['right','右限位']].map(([k,n])=>`<div class="sensor"><div><i class="lamp ${s.inputs?.[k]?'on':''}"></i>${n}</div><span>${s.inputs?.[k]?'已触发':'未触发'} · ${current.limits[k]===null?'—':fmt(current.limits[k])+' pulse'}</span></div>`).join('');

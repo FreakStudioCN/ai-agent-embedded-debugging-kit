@@ -14,7 +14,7 @@ import time
 
 DEFAULT_FREQUENCY_HZ = 8000
 BRAKE_MS = 100
-_ENCODER_LUT = (0, -1, 1, 0, 1, 0, 0, -1, -1, 0, 0, 1, 0, 1, -1, 0)
+ENCODER_FILTER_NS = 1000
 
 
 class LinearStage:
@@ -27,7 +27,7 @@ class LinearStage:
     def __init__(self, encoder_timeout_ms=200):
         if type(encoder_timeout_ms) is not int or encoder_timeout_ms <= 0:
             raise ValueError('encoder_timeout_ms must be a positive integer')
-        from machine import Pin
+        from machine import Encoder, Pin
         from esp32 import RMT
 
         self._Pin = Pin
@@ -42,11 +42,6 @@ class LinearStage:
         self.right = Pin(6, Pin.IN, pull=None)
         self.enc_a = Pin(44, Pin.IN, pull=None)
         self.enc_b = Pin(7, Pin.IN, pull=None)
-        self.encoder_count = 0
-        self.encoder_a_edges = 0
-        self.encoder_b_edges = 0
-        self.encoder_invalid = 0
-        self._encoder_state = (self.enc_a.value() << 1) | self.enc_b.value()
         self._state = 'idle'
         self._reason = None
         self._rmt = None
@@ -57,35 +52,25 @@ class LinearStage:
         self._dir = 0
         self._frequency_hz = DEFAULT_FREQUENCY_HZ
         self._start_encoder = 0
-        self._start_invalid = 0
         self._home_seen = False
         self._limit_event = None
-        trigger = Pin.IRQ_RISING | Pin.IRQ_FALLING
-        self._irq_pins = (self.enc_a, self.enc_b, self.left, self.home, self.right)
-        for i, pin in enumerate(self._irq_pins):
-            try:
-                if i < 2:
-                    pin.irq(trigger=trigger, handler=self._encoder_edge)
-                else:
-                    pin.irq(trigger=Pin.IRQ_FALLING, handler=self._proximity_edge)
-            except BaseException:
-                for registered in self._irq_pins[:i]:
-                    registered.irq(handler=None)
-                raise
+        self._irq_pins = (self.left, self.home, self.right)
+        self._encoder = Encoder(0, self.enc_a, self.enc_b, phases=4,
+                                filter_ns=ENCODER_FILTER_NS)
+        try:
+            for pin in self._irq_pins:
+                pin.irq(trigger=Pin.IRQ_FALLING, handler=self._proximity_edge)
+        except BaseException:
+            self.deinit()
+            raise
 
     @property
     def busy(self):
         return self._state in ('starting', 'running')
 
-    def _encoder_edge(self, pin):
-        new = (self.enc_a.value() << 1) | self.enc_b.value()
-        changed = self._encoder_state ^ new
-        if changed:
-            self.encoder_count += _ENCODER_LUT[(self._encoder_state << 2) | new]
-            self.encoder_a_edges += bool(changed & 2)
-            self.encoder_b_edges += bool(changed & 1)
-            self.encoder_invalid += changed == 3
-            self._encoder_state = new
+    @property
+    def encoder_count(self):
+        return self._encoder.value()
 
     def _proximity_edge(self, pin):
         if not self.busy:
@@ -104,17 +89,18 @@ class LinearStage:
                 'right': self.right.value() == 0}
 
     def get_status(self):
+        count = self.encoder_count
         return {'state': self._state, 'busy': self.busy,
                 'reason': self._limit_event or self._reason, 'pulses': self._sent,
                 'requested_pulses': self._requested,
                 'pending_pulses': self._active_pulses,
                 'dir': self._dir, 'frequency_hz': self._frequency_hz,
                 'encoder_timeout_ms': self.encoder_timeout_ms,
-                'encoder': self.encoder_count,
-                'encoder_delta': self.encoder_count - self._start_encoder,
-                'encoder_a_edges': self.encoder_a_edges,
-                'encoder_b_edges': self.encoder_b_edges,
-                'encoder_invalid': self.encoder_invalid - self._start_invalid,
+                'encoder': count, 'encoder_delta': count - self._start_encoder,
+                'encoder_filter_ns': ENCODER_FILTER_NS,
+                # PCNT does not report individual edges or invalid transitions.
+                'encoder_a_edges': None, 'encoder_b_edges': None,
+                'encoder_invalid': None,
                 'home_seen': self._home_seen, 'inputs': self.read_inputs(),
                 'relay_on': self.relay.value() == 1}
 
@@ -124,13 +110,8 @@ class LinearStage:
             raise RuntimeError('stage is moving')
         if type(value) is not int:
             raise ValueError('encoder value must be an integer')
-        self.encoder_count = value
+        self._encoder.value(value)
         self._start_encoder = value
-        self.encoder_a_edges = 0
-        self.encoder_b_edges = 0
-        self.encoder_invalid = 0
-        self._start_invalid = 0
-        self._encoder_state = (self.enc_a.value() << 1) | self.enc_b.value()
 
     def start_move(self, pulses, dir=0, frequency_hz=DEFAULT_FREQUENCY_HZ):
         if self.busy or self._state == 'closed':
@@ -145,7 +126,6 @@ class LinearStage:
         self._frequency_hz = frequency_hz
         self._reason = None
         self._start_encoder = self.encoder_count
-        self._start_invalid = self.encoder_invalid
         self._target_limit = self.right if dir == 0 else self.left
         self._opposite_limit = self.left if dir == 0 else self.right
         self._opposite_cleared = self._opposite_limit.value() == 1
@@ -206,9 +186,8 @@ class LinearStage:
                 if time.ticks_diff(time.ticks_ms(), self._ready_at) < 0:
                     return True
                 self._start_encoder = self.encoder_count
-                self._start_invalid = self.encoder_invalid
                 self._rmt = self._RMT(0, pin=self.pulse, clock_div=80, idle_level=1)
-                self._last_encoder = self.encoder_count
+                self._last_encoder = self._start_encoder
                 self._encoder_changed_at = time.ticks_ms()
                 self._state = 'running'
             start_hz = min(200, self._frequency_hz)
@@ -276,9 +255,15 @@ class LinearStage:
         return self.get_status()
 
     def deinit(self):
+        if self._state == 'closed':
+            return
         try:
-            self.stop()
+            if self.busy:
+                self.stop()
         finally:
             self._state = 'closed'
-            for pin in self._irq_pins:
-                pin.irq(handler=None)
+            try:
+                for pin in self._irq_pins:
+                    pin.irq(handler=None)
+            finally:
+                self._encoder.deinit()
