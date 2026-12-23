@@ -16,6 +16,13 @@ DEFAULT_FREQUENCY_HZ = 8000
 BRAKE_MS = 100
 ENCODER_FILTER_NS = 1000
 LIMIT_RELEASE_MS = 10
+# 第一套线轨，16 细分。仅用于离开限位和整段运动的传感器检查。
+RELEASE_PULSES = 1600
+MID_CHECK_PULSES = 120000
+REVERSE_COUNTS = 8
+# 2026-12-21 第一套线轨，右端为零。中位两侧的进入沿不同。
+MID_COUNTS = (83900, 75700)
+LEFT_COUNTS = 142800
 
 
 class LinearStage:
@@ -54,6 +61,10 @@ class LinearStage:
         self._frequency_hz = DEFAULT_FREQUENCY_HZ
         self._start_encoder = 0
         self._home_seen = False
+        self._zero = None
+        self._homing = False
+        self._mid_count = None
+        self._end_count = None
         self._limit_event = None
         self._irq_pins = (self.left, self.home, self.right)
         self._encoder = Encoder(0, self.enc_a, self.enc_b, phases=4,
@@ -77,10 +88,15 @@ class LinearStage:
         if not self.busy:
             return
         if pin is self.home:
+            if not self._home_seen:
+                self._mid_count = self.encoder_count
             self._home_seen = True
         elif pin is self._target_limit:
-            self._limit_event = 'limit'
-        elif self._limit_event != 'limit':
+            if self._limit_event is None:
+                self._limit_event = 'limit'
+            if self._end_count is None:
+                self._end_count = self.encoder_count
+        else:
             self._opposite_edge()
 
     def _opposite_edge(self):
@@ -127,7 +143,17 @@ class LinearStage:
 
     def get_status(self):
         count = self.encoder_count
+        zero = self._zero
+        mid = self._mid_count
+        end = self._end_count
         return {'state': self._state, 'busy': self.busy,
+                'homing': self._homing, 'homed': zero is not None,
+                'position': None if zero is None else count - zero,
+                'mid_encoder': mid, 'limit_encoder': end,
+                'mid_error': None if zero is None or mid is None else
+                mid - zero - MID_COUNTS[self._dir],
+                'limit_error': None if zero is None or end is None else
+                end - zero - (LEFT_COUNTS if self._dir else 0),
                 'reason': self._limit_event or self._reason, 'pulses': self._sent,
                 'requested_pulses': self._requested,
                 'pending_pulses': self._active_pulses,
@@ -149,6 +175,33 @@ class LinearStage:
             raise ValueError('encoder value must be an integer')
         self._encoder.value(value)
         self._start_encoder = value
+        self._zero = None
+        self._mid_count = self._end_count = None
+
+    def seek_zero(self, pulses, report=None):
+        """Approach the motor end from a released switch, at most pulses steps."""
+        if self.busy or self._state == 'closed':
+            raise RuntimeError('stage is moving or closed')
+        self._zero = None
+        if not self.right.value():
+            raise RuntimeError('release right limit before homing')
+        self._homing = True
+        try:
+            result = self.move(pulses, 0, 1000, report)
+            if (result['state'] == 'limit' and self._sent and
+                    self._end_count is not None and self._end_count < self._start_encoder):
+                for i in range(LIMIT_RELEASE_MS + 1):
+                    if self.right.value() or not self.left.value() or not self.home.value():
+                        break
+                    if i == LIMIT_RELEASE_MS:
+                        self._zero = self.encoder_count
+                    else:
+                        time.sleep_ms(1)
+            if self._zero is None and result['state'] in ('limit', 'complete'):
+                self._state = self._reason = 'homing_failed'
+        finally:
+            self._homing = False
+        return self.get_status()
 
     def start_move(self, pulses, dir=0, frequency_hz=DEFAULT_FREQUENCY_HZ):
         if self.busy or self._state == 'closed':
@@ -166,11 +219,17 @@ class LinearStage:
         self._target_limit = self.right if dir == 0 else self.left
         self._opposite_limit = self.left if dir == 0 else self.right
         self._opposite_cleared = self._opposite_limit.value() == 1
+        self._from_limit = not self._opposite_cleared
         self._release_since = None
         self._bounce_since = None
         self._limit_event = None
+        self._mid_count = self._end_count = None
         self._home_seen = self.home.value() == 0
-        if self._target_limit.value() == 0:
+        at_target = not self._target_limit.value()
+        if self._from_limit + self._home_seen + at_target > 1:
+            self._finish('sensor_conflict')
+            return self.get_status()
+        if at_target:
             self._finish('limit')
             return self.get_status()
         try:
@@ -190,14 +249,19 @@ class LinearStage:
         if not self.busy:
             return False
         try:
-            if self.home.value() == 0:
-                self._home_seen = True
+            if not self._home_seen and self.home.value() == 0:
+                self._proximity_edge(self.home)
             if self._target_limit.value() == 0:
-                self._limit_event = 'limit'
+                self._proximity_edge(self._target_limit)
             self._check_release()
             if self._state == 'running' and self._reason is None:
                 now = time.ticks_ms()
                 count = self.encoder_count
+                advance = count - self._furthest if self._dir else self._furthest - count
+                if advance > 0:
+                    self._furthest = count
+                elif advance < -REVERSE_COUNTS:
+                    self._reason = 'encoder_reversed'
                 if count != self._last_encoder:
                     self._last_encoder = count
                     self._encoder_changed_at = now
@@ -212,6 +276,16 @@ class LinearStage:
                 self._sent += self._active_pulses
                 self._active_pulses = 0
                 self._active = False
+            if self._reason is None:
+                if ((not self._opposite_cleared and self._home_seen) or
+                        (self._limit_event == 'limit' and (
+                            not self._opposite_limit.value() or not self.home.value()))):
+                    self._reason = 'sensor_conflict'
+                elif not self._opposite_cleared and self._sent >= RELEASE_PULSES:
+                    self._reason = 'release_timeout'
+                elif self._from_limit and not self._home_seen and (
+                        self._sent >= MID_CHECK_PULSES or self._limit_event == 'limit'):
+                    self._reason = 'middle_missing'
             if self._limit_event or self._reason is not None:
                 self._finish(self._reason)
                 return False
@@ -226,11 +300,14 @@ class LinearStage:
                 self._start_encoder = self.encoder_count
                 self._rmt = self._RMT(0, pin=self.pulse, clock_div=80, idle_level=1)
                 self._last_encoder = self._start_encoder
+                self._furthest = self._start_encoder
                 self._encoder_changed_at = time.ticks_ms()
                 self._state = 'running'
             start_hz = min(200, self._frequency_hz)
             hz = start_hz + (self._frequency_hz - start_hz) * min(self._sent, 400) // 400
             batch = min(max(1, min(8, hz // 1000)), self._requested - self._sent)
+            if not self._opposite_cleared:
+                batch = min(batch, RELEASE_PULSES - self._sent)
             period_us = (1000000 + hz // 2) // hz
             if self._limit_event or self._reason is not None:
                 self._finish(self._reason)
@@ -247,11 +324,15 @@ class LinearStage:
             raise
 
     def _finish(self, reason):
+        brake = False
         try:
             self._state = 'stopping'
-            if reason not in ('error', 'rmt_timeout') and self._limit_event:
+            brake = self._limit_event is not None or reason in ('limit', 'opposite_limit')
+            if reason in (None, 'complete', 'limit') and self._limit_event:
                 reason = self._limit_event
             self._state = reason
+            if reason not in ('complete', 'limit'):
+                self._zero = None
             self._reason = reason
             self._limit_event = None
             if reason in ('rmt_timeout', 'error'):
@@ -265,7 +346,7 @@ class LinearStage:
             try:
                 self.pulse.init(self._Pin.OUT, value=1)
                 self.ena.value(1)
-                if reason in ('limit', 'opposite_limit') and self.relay.value():
+                if brake and reason not in ('error', 'rmt_timeout') and self.relay.value():
                     time.sleep_ms(BRAKE_MS)
             finally:
                 self.relay.value(0)
@@ -283,15 +364,25 @@ class LinearStage:
                     self._finish('stopped')
         return self.get_status()
 
-    def move(self, pulses, dir=0, frequency_hz=DEFAULT_FREQUENCY_HZ):
+    def move(self, pulses, dir=0, frequency_hz=DEFAULT_FREQUENCY_HZ, report=None):
         """Blocking move; returned counts are feedback, not millimetres."""
-        self.start_move(pulses, dir, frequency_hz)
+        if self.busy:
+            raise RuntimeError('stage is moving or closed')
         try:
+            self.start_move(pulses, dir, frequency_hz)
+            last = time.ticks_ms()
+            mid = None
             while self.update():
+                if (report is not None and not self._limit_event and
+                        (self._mid_count != mid or time.ticks_diff(time.ticks_ms(), last) >= 1000)):
+                    mid = self._mid_count
+                    report(self.get_status())
+                    last = time.ticks_ms()
                 time.sleep_us(50)
-        finally:
+        except BaseException:
             if self.busy:
-                self._finish('stopped')
+                self._finish('error')
+            raise
         return self.get_status()
 
     def deinit(self):
