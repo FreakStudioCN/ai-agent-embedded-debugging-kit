@@ -22,6 +22,7 @@ let grip = 0.7;
 let servoTargets = { i: null, j: null };
 let loaded = false;
 let playback = null;
+let resetRecord;
 let lastTimestamp = 0;
 
 function status(message, kind = '') {
@@ -247,7 +248,39 @@ function updateModel() {
   tcp.position.set(current.x, current.y, current.z);
 }
 
+function switchCounts({ shoulder, elbow, base }) {
+  // v0.81: moving away increases high/low stepper angles and decreases yaw.
+  return [-shoulder - elbow, 90 - shoulder, -base].map((a, i) =>
+    resetRecord[i] + Math.round(a * 40));
+}
+
+function resetSegments(segment) {
+  const counts = switchCounts(inverse(segment.start, config));
+  if (counts.some(n => n < 0)) throw new Error('当前位置超出估算限位，请先恢复参考姿态');
+  const segments = [];
+  function move(end, label) {
+    const start = [...counts];
+    const pulses = end.reduce((sum, n, i) => sum + Math.abs(n - start[i]), 0);
+    counts.splice(0, 3, ...end);
+    if (pulses) segments.push({ type: 'reset', parameters: {}, start, end, label,
+      duration: pulses / 1000 });
+  }
+  const [x, y, z] = resetRecord;
+  const paired = Math.min(counts[0], counts[1]);
+  move([counts[0] - paired, counts[1] - paired, counts[2]], 'X / Y 交替找限位');
+  move([0, 0, counts[2]], counts[0] ? 'X 找限位' : 'Y 找限位');
+  move([0, y, counts[2]], 'Y 离开限位 +' + y);
+  move([x, y, counts[2]], 'X 离开限位 +' + x);
+  move([x, y, 0], 'Z 找限位');
+  move([x, y, z], 'Z 离开限位 +' + z);
+  return segments;
+}
+
 function syncFields(updateTarget = false) {
+  if (resetRecord) {
+    $('reset-counts').textContent = switchCounts(joints).map((n, i) =>
+      'XYZ'[i] + ' ' + n).join('  /  ');
+  }
   for (const axis of ['x', 'y', 'z']) {
     $('actual-' + axis).textContent = current[axis].toFixed(1);
     if (updateTarget) $('target-' + axis).value = current[axis].toFixed(2);
@@ -307,10 +340,20 @@ function tickPlayback(delta) {
     if (segment.type === 'gripper') {
       grip = state.gripStart + (segment.endGrip - state.gripStart) * progress;
     }
-    current = lerpPoint(segment.start, segment.end, progress);
-    joints = inverse(current, config);
+    if (segment.type === 'reset') {
+      const [upper, lower, base] = segment.start.map((n, i) =>
+        (n + Math.round((segment.end[i] - n) * progress) - resetRecord[i]) / 40);
+      const shoulder = 90 - lower;
+      joints = { base: -base, shoulder, elbow: -upper - shoulder };
+      current = forward(joints, config);
+      status('复位演示 · ' + segment.label + ' · 10 倍速');
+    } else {
+      current = lerpPoint(segment.start, segment.end, progress);
+      joints = inverse(current, config);
+    }
     syncFields();
-    $('program-progress').textContent = `${state.elapsed.toFixed(1)} / ${state.program.duration.toFixed(1)} s · 第 ${segment.line} 行`;
+    const step = segment.label || `第 ${segment.line} 行`;
+    $('program-progress').textContent = `${state.elapsed.toFixed(1)} / ${state.program.duration.toFixed(1)} s · ${step}`;
     $('timeline-progress').style.width = `${state.program.duration ? 100 * state.elapsed / state.program.duration : 100}%`;
     if (state.segmentTime < segment.duration - 0.000001) break;
     state.index++;
@@ -333,9 +376,18 @@ function readSpeed() {
 }
 
 function compileCurrentProgram(source) {
-  return compileProgram(source, current, config, readSpeed(), {
+  const program = compileProgram(source, current, config, readSpeed(), {
     initialGrip: grip, gripperDuration: GRIPPER_DURATION,
   });
+  if (resetRecord && program.segments.some(s => s.type === 'reference')) {
+    program.segments = program.segments.flatMap(s => s.type === 'reference' ? resetSegments(s) : [s]);
+    program.duration = 0;
+    for (const s of program.segments) {
+      s.startTime = program.duration;
+      program.duration += s.duration;
+    }
+  }
+  return program;
 }
 
 function previewTarget() {
@@ -576,6 +628,21 @@ async function init() {
   loaded = true;
   for (const id of ['preview-target', 'reference-pose', 'check-program', 'play-program', 'close-gripper', 'open-gripper']) $(id).disabled = false;
   $('loading').remove();
+  try {
+    const data = await (await fetch('./reset_steps.json', { cache: 'no-store' })).json();
+    const values = ['X', 'Y', 'Z'].map(axis => data.steps[axis]);
+    if (data.microsteps !== 16 || data.home_dir.join() !== '1,-1,-1'
+        || !values.every(n => Number.isSafeInteger(n) && n > 0)) throw new Error();
+    resetRecord = values;
+    $('reset-summary').textContent = '已保存 ' + values.join(' / ');
+    $('reset-demo').onclick = () => {
+      try { startProgram(compileCurrentProgram('G28')); }
+      catch (error) { status(error.message, 'error'); }
+    };
+    $('reset-demo').disabled = false;
+  } catch {
+    $('reset-counts').textContent = '复位记录缺失或格式不符';
+  }
   referencePose();
   setView();
 }

@@ -31,6 +31,12 @@
         <label class="field-inline">步长<select id="jog-step"><option>1</option><option selected>5</option><option>10</option></select><span>mm</span></label>
       </section>
       <section>
+        <div class="section-heading"><h2>三轴复位</h2><button id="reset-demo" disabled>复位演示 · 10×</button></div>
+        <p class="field-note">距限位微步数 · X 小臂 / Y 大臂 / Z 底座<br><output id="reset-counts">读取记录中…</output></p>
+        <p class="field-note" id="reset-summary"></p>
+        <p class="field-note">X、Y 交替找限位，先复位 Y 再复位 X，最后 Z 找限位并复位。暂按每圈 14400 步、大臂竖直、小臂水平估算。</p>
+      </section>
+      <section>
         <div class="section-heading"><h2>关节调节</h2><span>°</span></div>
         <label class="slider-label">底座旋转 <output id="base-value">0.0°</output><input id="base" type="range" min="-90" max="90" step="0.1" value="0"></label>
         <label class="slider-label">大臂仰角 <output id="shoulder-value">90.0°</output><input id="shoulder" type="range" min="-60" max="180" step="0.1" value="90"></label>
@@ -53,7 +59,7 @@ M5
 G1 X0 Y174 Z120</textarea>
         <div class="button-row"><button id="check-program" disabled>检查轨迹</button><button class="primary" id="play-program" disabled>播放程序</button></div>
         <div class="button-row"><button id="pause" disabled>暂停</button><button id="stop" disabled>停止</button><button id="export-program">导出 G-code</button></div>
-        <p class="field-note">支持 G0/G1、G4 S、G28 和协议中的 M 指令。G28 在预览中直接切换参考姿态。</p>
+        <p class="field-note">支持 G0/G1、G4 S、G28 和协议中的 M 指令。载入复位记录后，G28 按原版 WEMOS 流程演示。</p>
       </section>
       <details class="parameters">
         <summary>模型与参考范围</summary>
