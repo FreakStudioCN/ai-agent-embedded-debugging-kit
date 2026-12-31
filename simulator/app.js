@@ -256,23 +256,23 @@ function switchCounts({ shoulder, elbow, base }) {
 
 function resetSegments(segment) {
   const counts = switchCounts(inverse(segment.start, config));
-  if (counts.some(n => n < 0)) throw new Error('当前位置超出估算限位，请先恢复参考姿态');
+  if (counts.some(n => n < 0)) throw new Error('Outside estimated switch range. Restore the reference pose first.');
   const segments = [];
   function move(end, label) {
     const start = [...counts];
     const pulses = end.reduce((sum, n, i) => sum + Math.abs(n - start[i]), 0);
     counts.splice(0, 3, ...end);
     if (pulses) segments.push({ type: 'reset', parameters: {}, start, end, label,
-      duration: pulses / 1000 });
+      duration: pulses / (125 * 10) });
   }
   const [x, y, z] = resetRecord;
   const paired = Math.min(counts[0], counts[1]);
-  move([counts[0] - paired, counts[1] - paired, counts[2]], 'X / Y 交替找限位');
-  move([0, 0, counts[2]], counts[0] ? 'X 找限位' : 'Y 找限位');
-  move([0, y, counts[2]], 'Y 离开限位 +' + y);
-  move([x, y, counts[2]], 'X 离开限位 +' + x);
-  move([x, y, 0], 'Z 找限位');
-  move([x, y, z], 'Z 离开限位 +' + z);
+  move([counts[0] - paired, counts[1] - paired, counts[2]], 'X / Y alternating seek');
+  move([0, 0, counts[2]], counts[0] ? 'X seek' : 'Y seek');
+  move([0, y, counts[2]], 'Y backoff +' + y);
+  move([x, y, counts[2]], 'X backoff +' + x);
+  move([x, y, 0], 'Z seek');
+  move([x, y, z], 'Z backoff +' + z);
   return segments;
 }
 
@@ -346,7 +346,7 @@ function tickPlayback(delta) {
       const shoulder = 90 - lower;
       joints = { base: -base, shoulder, elbow: -upper - shoulder };
       current = forward(joints, config);
-      status('复位演示 · ' + segment.label + ' · 10 倍速');
+      status('Homing preview · ' + segment.label + ' · 10x nominal');
     } else {
       current = lerpPoint(segment.start, segment.end, progress);
       joints = inverse(current, config);
@@ -634,14 +634,14 @@ async function init() {
     if (data.microsteps !== 16 || data.home_dir.join() !== '1,-1,-1'
         || !values.every(n => Number.isSafeInteger(n) && n > 0)) throw new Error();
     resetRecord = values;
-    $('reset-summary').textContent = '已保存 ' + values.join(' / ');
+    $('reset-summary').textContent = 'Saved ' + values.join(' / ');
     $('reset-demo').onclick = () => {
       try { startProgram(compileCurrentProgram('G28')); }
       catch (error) { status(error.message, 'error'); }
     };
     $('reset-demo').disabled = false;
   } catch {
-    $('reset-counts').textContent = '复位记录缺失或格式不符';
+    $('reset-counts').textContent = 'Missing or invalid homing record';
   }
   referencePose();
   setView();

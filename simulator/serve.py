@@ -27,6 +27,8 @@ class Handler(SimpleHTTPRequestHandler):
         import urllib.parse
         route = urllib.parse.unquote(urlsplit(path).path)
         repo = Path(__file__).resolve().parents[1]
+        if route == "/reset_steps.json":
+            return str(repo / "firmware/observer_arm/reset_steps.json")
         if route == "/models/gripper_camera_mount/assembly.step":
             return str(repo / "mechanical/observer_arm/gripper_camera_mount/revisions/2026-11-19-received/step/assembly.step")
         aliases = {"/models/custom_gripper/": "photo_reconstruction", "/models/upstream/": "upstream/community_robot_arm", "/models/gripper_camera_mount/": "observer_arm/gripper_camera_mount", "/mechanical/": ""}

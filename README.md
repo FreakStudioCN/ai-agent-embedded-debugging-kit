@@ -15,6 +15,12 @@ Observe real hardware. Take a physical action. Inspect the evidence. Correct and
 
 </div>
 
+## T22 observer arm
+
+Start with the [ESP32-C3 SuperMini wiring and console guide](examples/observer_arm/README.md) and [2026-12-10 PCB design](hardware/observer_arm/control_board/2026-12-10/). Use the Windows Tk console with mpremote 1.29.0, pyserial 3.5 and MicroPython ESP32_GENERIC_C3 1.29.0. From the repository root run `python -B examples/observer_arm/reset_console.pyw --help` offline. Live operation requires both a selected USB port and a trusted board ID.
+
+Connect X/Y/Z motors to J2–J4, NC switches to J7–J9 and SG90 to J5 with power off. Check switch release before applying 12 V. [Reference offsets](firmware/observer_arm/reset_steps.json) are 1020/1900/3640 pulses at 1/16 microstepping. The unloaded gripper closes at 1000 µs and opens at 1500 µs. Expect Ready, powered after homing. Esc requests a motor stop. Cut 12 V in an emergency, support the arms, repair the cause, clear the fault and rehome. Loaded operation and the reorganized firmware still need bench verification.
+
 ![Six-layer system architecture](docs/assets/readme/system-architecture.png)
 
 *System design overview. The diagram includes the intended complete system; the capability table below distinguishes available tools, limited validation, and planned modules.*
@@ -66,7 +72,7 @@ The simulator previews geometry and command semantics. It does not certify colli
 | Physical testbed | Development boards, PCBs/PCBAs, prototypes, fixtures | Each experiment needs an identified device and local setup |
 | Observation and measurement | USB/stereo cameras, positioning, OpenCV, MLX90640, USB audio, voltage/current/power, WS2812 | USB camera and visual tools are available; other modules have individual status below |
 | Physical actuation | Stepper axes, servos, arm, gripper, linear stage | Existing UART arm tools and an in-tree finite-pulse stage driver |
-| Embedded control | MicroPython, USB/UART/GPIO, sensors and custom PCBs | ESP32-C3 integrated controller is planned; current stage bring-up uses XIAO ESP32S3 and TB6600 |
+| Embedded control | MicroPython, USB/UART/GPIO, sensors and custom PCBs | T22 ESP32-C3 arm controller available for bench testing; current stage bring-up uses XIAO ESP32S3 and TB6600 |
 | Agent software | Codex, skills, Python APIs, serial and camera tooling | Existing skill and module-specific tools; a universal multi-device SDK is a goal |
 | Experiment feedback | Tasks, actions, responses, images, video, interventions, failures and corrections | JSONL/recording tools exist; full cross-module measurement trace coverage is a goal |
 

@@ -1,148 +1,18 @@
-"""Observer arm V1.0. Copy as arm.py and call arm.serve() from USB REPL."""
+"""Observer arm V1.0. USB command service, locked on import."""
 
 import math
 import select
 import sys
 from time import ticks_us, ticks_ms, ticks_diff, sleep_ms, sleep_us
-from machine import Pin, PWM, UART, mem32
+from machine import Pin, PWM
 
-# 2026-12-10 U1 pad nets. Leave locked until the assembled board is checked.
-CONFIRMED = False
-STEP = (20, 7, 1)
-DIR = (21, 9, 2)
-LIMIT = (4, 3, 0)  # NC to ground
-EN_N = 8
-RELAY = 10
-SERVO = 5
-TMC_IO = 6  # A7-A9 to P4, 1.53k pull-up and 338 ohm series.
-TMC_ADDR = (0, 1, 2)  # X/Y/Z via MS1 and MS2
-# Each entry: (positive DIR level, min step, max step, max Hz).
-# Unloaded X only, relative to a manual zero. DIR high defines positive here.
-AXES = ((1, -16, 16, 20), None, None)
-X_IRUN = 9
-X_IHOLD = 4
-# Per-axis seek: (signed step budget, timeout ms). Start at a known position.
-HOME_DIR = (1, -1, -1)  # X upper, Y lower, Z base, positive DIR high
-HOME_BACKOFF = 256
-RESET_STEPS = (1020, 1900, 3640)
-HOME_HZ = 125
-SEEK = tuple((HOME_DIR[i] * max(3200, RESET_STEPS[i] + HOME_BACKOFF), 210000)
-             for i in range(3))
-# community_robot_arm v0.81 belt geometry. Verify dimensions, signed DIR
-# levels and microsteps per output revolution before allowing G0/G1.
-CALIBRATED = False
-LOWER_MM, UPPER_MM, TOOL_MM = 120.0, 120.0, 54.0
-REV_STEPS = (14400, 14400, 14400)
-HOME_XYZ = (0.0, UPPER_MM + TOOL_MM, LOWER_MM)
-# (frequency Hz, minimum us, maximum us, open us, close us)
-GRIP = (50, 1000, 1500, 1500, 1000)
-POWER_DELAY_MS = None  # measured VMOT settling time
-START_HZ = 20
-MAX_HZ = 200  # software ceiling for bring-up, not a motor rating
-
-
-# ESP32-C3 GPIO6 pad and output matrix, UART1 TX signal 9.
-_GPIO6_PAD = 0x6000408C
-_GPIO6_OUT = 0x6000456C
-_GCONF = 0x00
-_IFCNT = 0x02
-_IOIN = 0x06
-_IHOLD_IRUN = 0x10
-_TPWMTHRS = 0x13
-_CHOPCONF = 0x6C
-
-
-def _tmc_crc(data):
-    crc = 0
-    for byte in data:
-        for _ in range(8):
-            feedback = (crc >> 7) ^ (byte & 1)
-            crc = (crc << 1) & 255
-            if feedback:
-                crc ^= 7
-            byte >>= 1
-    return crc
-
-
-def _tmc_reg(uart, addr, reg, value=None):
-    if value is None:
-        frame = bytes((5, addr, reg))
-    else:
-        frame = bytes((5, addr, reg | 0x80)) + value.to_bytes(4, 'big')
-    frame += bytes((_tmc_crc(frame),))
-    # Allow the driver to release PDN_UART after its reply (four bit times).
-    sleep_us(500)
-    if uart.write(frame) != len(frame):
-        raise OSError('tmc_tx')
-    uart.flush()
-    # GPIO6 receives our own transmission before the driver reply.
-    expected = len(frame) + (8 if value is None else 0)
-    started = ticks_ms()
-    while uart.any() < expected:
-        if ticks_diff(ticks_ms(), started) >= 40:
-            raise OSError('tmc_timeout')
-        sleep_ms(1)
-    if uart.read(len(frame)) != frame:
-        raise OSError('tmc_echo')
-    if value is not None:
-        sleep_ms(1)
-        return
-    reply = uart.read(8)
-    if (not reply or len(reply) != 8 or reply[:3] != bytes((5, 255, reg))
-            or _tmc_crc(reply[:7]) != reply[7]):
-        raise OSError('tmc_reply')
-    return int.from_bytes(reply[3:7], 'big')
-
-
-def _configure_axis(addr):
-    """Configure one powered, disabled V985 at standstill. No OTP writes."""
-    if sys.implementation._build != 'ESP32_GENERIC_C3' or TMC_IO != 6:
-        raise OSError('tmc_board')
-    pad = Pin(TMC_IO, Pin.OPEN_DRAIN, Pin.PULL_UP, value=1)
-    uart = None
-    try:
-        uart = UART(1, baudrate=19200, bits=8, parity=None, stop=1,
-                    tx=TMC_IO, rx=TMC_IO, timeout=10, timeout_char=3)
-        route = mem32[_GPIO6_OUT]
-        if route != 9:
-            raise OSError('tmc_mux')
-        # Pin.init restores GPIO output routing. Reconnect TX with open drain.
-        pad.init(Pin.OPEN_DRAIN, Pin.PULL_UP, value=1)
-        mem32[_GPIO6_OUT] = route
-        sleep_ms(2)
-        if not (mem32[_GPIO6_PAD] & 4) or not pad():
-            raise OSError('tmc_bus')
-        uart.read()
-        pins = _tmc_reg(uart, addr, _IOIN)
-        if pins >> 24 != 0x21 or (pins & 0x18D) != (addr << 2 | 1):
-            raise OSError('tmc_inputs')
-        count = _tmc_reg(uart, addr, _IFCNT)
-        # PDN_DISABLE, MSTEP_REG_SELECT, StealthChop with SPREAD low.
-        gconf = (_tmc_reg(uart, addr, _GCONF) | 0xC0) & ~4
-        # MRES=4 (16 microsteps), INTPOL=1 (256), retain chopper timing.
-        chop = (_tmc_reg(uart, addr, _CHOPCONF) & ~(15 << 24)) | (0x14 << 24)
-        writes = 3
-        if addr == TMC_ADDR[0]:
-            # External R110, internal reference, 180 mV range: 0.306/0.153 A RMS.
-            gconf &= ~3
-            chop |= 1 << 17
-            _tmc_reg(uart, addr, _IHOLD_IRUN, (4 << 16) | (X_IRUN << 8) | X_IHOLD)
-            writes += 1
-        _tmc_reg(uart, addr, _GCONF, gconf)
-        _tmc_reg(uart, addr, _CHOPCONF, chop)
-        _tmc_reg(uart, addr, _TPWMTHRS, 0)
-        after = _tmc_reg(uart, addr, _IFCNT)
-        g = _tmc_reg(uart, addr, _GCONF)
-        c = _tmc_reg(uart, addr, _CHOPCONF)
-        if ((after - count) & 255) != writes or g != gconf or c != chop:
-            raise OSError('tmc_verify')
-        return pins, count, after, g, c
-    finally:
-        try:
-            if uart is not None:
-                uart.deinit()
-        finally:
-            pad.init(Pin.IN, Pin.PULL_UP)
+# RAM consoles load the same modules in order into one isolated namespace.
+if __name__ != '_t22_ram':
+    from t22_config import (AXES, CALIBRATED, CONFIRMED, DIR, EN_N, GRIP, LIMIT,
+                            LOWER_MM, MAX_HZ, POWER_DELAY_MS, RELAY, REV_STEPS,
+                            SEEK, SERVO, START_HZ, STEP, TMC_ADDR, TOOL_MM, UPPER_MM)
+    from homing import Homing
+    from tmc2209 import _configure_axis
 
 
 class BadNumber(Exception):
@@ -194,8 +64,9 @@ def _target(line, start, feed):
     return tuple(values[:3]), values[3]
 
 
-class Arm:
+class Arm(Homing):
     def __init__(self):
+        self.active_drivers = (0,)  # Standalone bring-up is X only.
         self.confirmed = CONFIRMED is True
         self.state = 'stopped' if self.confirmed else 'locked'
         self.enabled = False
@@ -223,6 +94,14 @@ class Arm:
             for pin in self.inputs:
                 pin.irq(self._edge, Pin.IRQ_RISING)
             self._limits()
+
+    def close(self):
+        try:
+            self._off()
+        finally:
+            if self.confirmed:
+                for pin in self.inputs:
+                    pin.irq(handler=None)
 
     def _edge(self, pin):
         for i in range(3):
@@ -318,127 +197,6 @@ class Arm:
         self.skip = 0
         self.state = 'busy'
         return 'accepted'
-
-    def _home(self):
-        return self._start_home(RESET_STEPS, True)
-
-    def home_switches(self, reset_steps=None):
-        """Keep signed distances from contact for the calibration console."""
-        return self._start_home(reset_steps, False)
-
-    def _start_home(self, reset_steps, reference):
-        if not self.confirmed or not self.enabled or self.state == 'fault':
-            return 'error disabled'
-        if self.job is not None:
-            return 'error busy'
-        hz = HOME_HZ if reset_steps is not None else 100
-        if not all(AXES) or any(axis[0] != 1 or axis[3] < hz for axis in AXES):
-            return 'error axis_config'
-        if reset_steps is not None:
-            reset_steps = tuple(reset_steps)
-            if len(reset_steps) != 3 or any(type(n) is not int or n < 1 for n in reset_steps):
-                return 'error reset_steps'
-        for i in range(3):
-            distance = reset_steps[i] if reset_steps else HOME_BACKOFF
-            if not AXES[i][1] <= -HOME_DIR[i] * distance <= AXES[i][2]:
-                return 'error travel'
-        self._limits()
-        if self.trip:
-            return 'error limit'
-        self.xyz = None
-        self.pos = [None] * 3
-        return self._start_path(self._home_steps(not reference, reset_steps))
-
-    def _home_steps(self, switches_only=False, reset_steps=None):
-        if reset_steps:
-            # WEMOS G28: alternate Y/X until both switches are held.
-            yield from self._seek_group((1, 0), HOME_HZ)
-            yield from self._leave_switch(1, reset_steps[1], HOME_HZ)
-            yield from self._leave_switch(0, reset_steps[0], HOME_HZ)
-            yield from self._seek_group((2,), HOME_HZ)
-            yield from self._leave_switch(2, reset_steps[2], HOME_HZ)
-            if not switches_only:
-                self.pos = [0, 0, 0]
-                if CALIBRATED:
-                    self.xyz = HOME_XYZ
-            return
-        # Manual calibration only.
-        for i in (1, 0, 2):
-            yield from self._seek_group((i,))
-            yield from self._leave_switch(i, HOME_BACKOFF)
-
-    def _seek_group(self, axes, hz=100):
-        self.started = ticks_ms()
-        self.home_timeout = sum(max(60000, abs(SEEK[j][0]) * (1000 // hz + 5)) for j in axes)
-        self.approach = True
-        self.home_mask = 0
-        self.held_mask = 0
-        self.home_axis = axes[0]
-        remaining = {j: abs(SEEK[j][0]) for j in axes}
-        half = (500000 + hz - 1) // hz
-        group = sum(1 << j for j in axes)
-        while self.held_mask != group:
-            for i in axes:
-                bit = 1 << i
-                if self.held_mask & bit:
-                    continue
-                self.home_axis = i
-                sign = 1 if SEEK[i][0] > 0 else -1
-                if not self.trip & bit:
-                    if not remaining[i]:
-                        raise ValueError('home_distance')
-                    self.home_mask |= bit
-                    remaining[i] -= 1
-                    yield i, sign, half
-                if not self.trip & bit:
-                    continue
-                edge = ticks_ms()
-                contact = None
-                while ticks_diff(ticks_ms(), edge) < 150:
-                    if not self.live & bit:
-                        contact = None
-                    elif contact is None:
-                        contact = ticks_ms()
-                    elif ticks_diff(ticks_ms(), contact) >= 20:
-                        break
-                    yield None
-                else:
-                    raise ValueError('home_contact')
-                self.held_mask |= bit
-                self.pos[i] = 0
-
-    def _leave_switch(self, i, distance, cap=START_HZ):
-        bit = 1 << i
-        self.home_axis = i
-        self.started = ticks_ms()
-        self.home_timeout = 2000 + 65 * distance
-        self.approach = False
-        self.held_mask &= ~bit
-        sign = -1 if SEEK[i][0] > 0 else 1
-        release_at = 0
-        for k in range(distance):
-            if self.home_mask & bit:
-                if not self.live & bit:
-                    release_at = k
-                    self.home_mask &= ~bit
-                    self.trip &= ~bit
-                elif k >= HOME_BACKOFF:
-                    raise ValueError('home_wire')
-            # Release slowly, then ramp up without adding any offset steps.
-            rate = START_HZ
-            if not self.home_mask & bit:
-                rate = min(cap, START_HZ + 2 * min(k - release_at, distance - k - 1))
-            yield i, sign, 500000 // rate
-        if self.live & bit:
-            raise ValueError('home_wire')
-        if self.home_mask & bit:
-            self.home_mask &= ~bit
-            self.trip &= ~bit
-        released = ticks_ms()
-        while ticks_diff(ticks_ms(), released) < 20:
-            yield None
-        if not self.home_mask:
-            self.home_axis = -1
 
     def _line(self, fields):
         if not self.enabled or not CALIBRATED or self.xyz is None:
@@ -549,7 +307,7 @@ class Arm:
                 if self.config_index < len(TMC_ADDR):
                     axis = self.config_index
                     try:
-                        _configure_axis(TMC_ADDR[axis])
+                        _configure_axis(TMC_ADDR[axis], axis in self.active_drivers)
                     except OSError as exc:
                         self._off('tmc_%s_%s' % ('XYZ'[axis], exc))
                         return
@@ -787,4 +545,4 @@ def serve():
             else:
                 sleep_ms(1)
     finally:
-        arm._off()
+        arm.close()

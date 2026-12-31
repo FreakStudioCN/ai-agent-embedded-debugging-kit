@@ -15,6 +15,12 @@
 
 </div>
 
+## T22 观察机械臂
+
+[ESP32-C3 SuperMini 接线和启动说明](examples/observer_arm/README.md) 对应 [2026-12-10 PCB 工程](hardware/observer_arm/control_board/2026-12-10/)。使用 Windows Python Tk、mpremote 1.29.0、pyserial 3.5 和 MicroPython ESP32_GENERIC_C3 1.29.0。仓库根目录运行 `python -B examples/observer_arm/reset_console.pyw --help` 可离线查看参数，连接时必须指定端口和已登记板号。
+
+断电接 J2–J4 电机、J7–J9 常闭限位和 J5 舵机。确认限位释放后再接 12 V。[复位记录](firmware/observer_arm/reset_steps.json) 为 16 细分下 X1020、Y1900、Z3640，SG90 闭合 1000 µs、张开 1500 µs。复位完成显示 Ready, powered。Esc 请求停机，紧急时切断 12 V，托住双臂，排障后清除故障并重新找限位。整理后的程序及带载动作待实测。
+
 ![英文六层系统架构图](docs/assets/readme/system-architecture.png)
 
 *整体方案示意图，包含目标系统的完整范围。已可用工具、有限验证与规划模块以本文状态表为准。*
@@ -66,7 +72,7 @@ flowchart LR
 | 真实实验台 | 开发板、PCB/PCBA、样机、工装 | 每次实验需要核对设备身份和现场条件 |
 | 观察与测量 | USB/双目相机、观察定位、OpenCV、MLX90640、USB 音频、电压/电流/功率、WS2812 | USB 相机与视觉工具可用，其余按下表分别登记 |
 | 物理操作 | 步进轴、舵机、机械臂、夹爪、线轨 | 已有 UART 臂工具及套装内有限脉冲线轨驱动 |
-| 嵌入式控制 | MicroPython、USB/UART/GPIO、传感器、自研 PCB | ESP32-C3 综合控制器仍规划；现有线轨使用 XIAO ESP32S3/TB6600 |
+| 嵌入式控制 | MicroPython、USB/UART/GPIO、传感器、自研 PCB | T22 ESP32-C3 观察臂控制器已进入样板调试；现有线轨使用 XIAO ESP32S3/TB6600 |
 | Agent 软件 | Codex、Skill、Python API、串口及相机工具 | 已有操作 Skill 和模块接口，统一多设备 SDK 是后续目标 |
 | 实验反馈 | 任务、动作、响应、图像、视频、干预、失败、修正 | JSONL 和录像工具已存在，跨模块测量记录尚待完善 |
 
