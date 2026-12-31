@@ -257,6 +257,9 @@ function switchCounts({ shoulder, elbow, base }) {
 function resetSegments(segment) {
   const counts = switchCounts(inverse(segment.start, config));
   if (counts.some(n => n < 0)) throw new Error('Outside estimated switch range. Restore the reference pose first.');
+  if (counts.some((n, i) => n > Math.max(3200, resetRecord[i] + 256))) {
+    throw new Error('Estimated switch distance exceeds the firmware seek budget.');
+  }
   const segments = [];
   function move(end, label) {
     const start = [...counts];

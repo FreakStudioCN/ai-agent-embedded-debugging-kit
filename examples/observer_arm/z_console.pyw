@@ -115,7 +115,7 @@ def main():
     button(root, 'Stop and cut motor power    Esc', stop, '#b22b3a', 36).pack(pady=11)
     reset = button(root, 'Unlock / Clear fault', lambda: send(b'r'), '#475975', 36)
     reset.pack()
-    label('Release or leave to stop. Cut 12 V in an emergency.', 10)
+    label('Hold: release to stop. Fixed move: Esc cuts motor power.', 10)
     label('Counts are estimates. Close to release the port.', 10)
     check.config(
         command=lambda: stop() if not armed.get() and (link.pending or state == 'busy') else refresh()

@@ -1,5 +1,7 @@
 import tkinter as tk
-from console import Console, options, pressed, RECORD
+from console import Console, options, pressed, RECORD, fits_reset_time
+from pathlib import Path
+from tempfile import NamedTemporaryFile
 import json
 
 def main():
@@ -91,7 +93,7 @@ def main():
         if b and not pressed():
             return
         link.holding = b
-        hint.config(text='Release to stop. Save after adjusting all axes.')
+        hint.config(text='Hold: release to stop.' if b else 'Fixed move: Esc cuts motor power.')
         send(f"{i},{d*n},{hz}{'h' if b else 'm'}".encode())
 
 
@@ -100,11 +102,18 @@ def main():
         if phase != 'ready' or link.holding or link.pending:
             return
         values = list(map(int, pos))
+        if not fits_reset_time(values):
+            hint.config(text='Not saved: offsets exceed the 350 s reset budget.')
+            return
         data = dict(link.calibration, steps=dict(zip('XYZ', values)))
-        tmp = record.with_suffix('.json.tmp')
         try:
-            tmp.write_text(json.dumps(data, indent=2), encoding='utf8')
-            tmp.replace(record)
+            tmp = NamedTemporaryFile('w', dir=record.parent, encoding='utf8', delete=False)
+            try:
+                with tmp:
+                    json.dump(data, tmp, indent=2)
+                Path(tmp.name).replace(record)
+            finally:
+                Path(tmp.name).unlink(missing_ok=True)
         except OSError as e:
             hint.config(text='Save failed ' + str(e))
             return

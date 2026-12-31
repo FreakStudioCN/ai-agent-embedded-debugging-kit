@@ -40,6 +40,18 @@ def options(mode):
     return args
 
 
+def fits_reset_time(values):
+    # Budget in ms for reset_panel's 350 s deadline, including power-up.
+    # Reserve each full seek timeout, then 256 slow pulses and both ramps
+    # (20..125 Hz in 2 Hz increments). Remaining pulses use 8 + 5 ms.
+    total = 2500
+    for n in values:
+        total += max(60000, (n + 256) * 13)
+        slow = min(n, 256 + 2 * 53)
+        total += slow * 65 + (n - slow) * 13
+    return total <= 350000
+
+
 def read_record():
     data = json.loads(RECORD.read_text(encoding='utf-8'))
     values = [data['steps'][axis] for axis in 'XYZ']
@@ -49,6 +61,8 @@ def read_record():
         or any(type(v) is not int or v < 1 for v in values)
     ):
         raise ValueError('Invalid switch calibration')
+    if not fits_reset_time(values):
+        raise ValueError('Offsets exceed the 350 s reset budget')
     return data
 
 

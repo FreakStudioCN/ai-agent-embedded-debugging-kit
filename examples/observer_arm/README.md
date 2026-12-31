@@ -33,7 +33,7 @@ $board = Read-Host 'Trusted board ID (12 hex digits)'
 python -B examples/observer_arm/reset_console.pyw --port $port --board-id $board
 ```
 
-首次只接 USB 看状态。正常为 Drives off、Open switches none。逐个按下并松开，只有对应字母出现再消失。关窗口，支撑双臂，确认全程无遮挡、夹爪空载、可随时断开 12 V，再接动力电源并重新启动。只开一个窗口。普通启动不会自动运动。不要给日常启动命令加 `--find-once`，该选项明确请求空闲时自动找一次限位。
+首次只接 USB 看状态。正常为 Drives off、Open switches none。逐个按下并松开，只有对应字母出现再消失。关窗口，支撑双臂，确认全程无遮挡、夹爪空载、可随时断开 12 V，再接动力电源并重新启动。只开一个窗口。普通启动不会自动运动。Move 定步点动不会在松手时停止，Hold 按住点动才会松手停止。Esc 切断电机继电器并使计数失效。不要给日常启动命令加 `--find-once`，该选项明确请求空闲时自动找一次限位。
 
 - [三轴复位](reset_console.pyw) 的 Home to saved pose 先交替寻找 Y、X，依次退出 Y、X，再寻找并退出 Z。正常显示 Ready, powered、1020/1900/3640 和 none。此时保持通电，不要手扳。Find switches 单独找 Y、X、Z，各退 256 微步。Toward 减少距限位计数，Away 增加。单次 1–3200 微步，20–200 Hz。没有标定远端行程，勿把输入上限当成机械安全范围。
 - [单轴方向检查](home_console.pyw) 用同一命令替换脚本名。先检查限位，再解锁、选方向、勾选现场确认，按住直到回退结束。最多找 3200 微步，回退 1–64 微步，速度 20–200 Hz。松手或移出中止。成功方向仅记录在本机 .runtime 目录，不改正式方向。
@@ -43,9 +43,9 @@ python -B examples/observer_arm/reset_console.pyw --port $port --board-id $board
 
 唯一复位数据是 [firmware/observer_arm/reset_steps.json](../../firmware/observer_arm/reset_steps.json)。home_dir 依次表示 X/Y/Z 朝限位的 DIR 符号，正为高，负为低。steps 为从触点沿相反方向到目标的正整数脉冲数，16 细分，256 插值不再乘入。退出开关的步数包含在总数内。每输出轴每圈按 14400 微步估算。
 
-在三轴窗口确认姿态后用 Save current offsets 覆盖这份文件。关窗后重新启动加载新预算，刷新仿真页读取同一文件，无需复制。单独部署时要连同 JSON 一起更新。方向、细分和舵机范围见 [t22_config.py](../../firmware/observer_arm/t22_config.py)。[归零程序](../../firmware/observer_arm/homing.py) 以最高 125 Hz 自动复位，20 Hz 脱离触点，256 步内未释放则停止。接触需 150 ms 内稳定 20 ms。电源等待 500 ms 后逐个检查 [驱动寄存器](../../firmware/observer_arm/tmc2209.py)。
+在三轴窗口确认姿态后用 Save current offsets 覆盖这份文件。保存和加载时按寻限超时、慢速脱离和加减速估算，超过整段 350 秒时限则拒绝。关窗后重新启动加载新预算，刷新仿真页读取同一文件，无需复制。单独部署时要连同 JSON 一起更新。方向、细分和舵机范围见 [t22_config.py](../../firmware/observer_arm/t22_config.py)。[归零程序](../../firmware/observer_arm/homing.py) 以最高 125 Hz 自动复位，20 Hz 脱离触点，256 步内未释放则停止。接触需 150 ms 内稳定 20 ms。电源等待 500 ms 后逐个检查 [驱动寄存器](../../firmware/observer_arm/tmc2209.py)。
 
-离线运行 `python -B simulator/serve.py`，打开 http://127.0.0.1:8767/ ，确认 Saved 1020 / 1900 / 3640，再点复位演示。页面通过本地服务的 /reset_steps.json 读取唯一源，不能用普通静态目录替代。演示只估算关节位置和时间，不向设备发指令。
+离线运行 `python -B simulator/serve.py`，打开 http://127.0.0.1:8767/ ，确认 Saved 1020 / 1900 / 3640，再点复位演示。页面通过本地服务的 /reset_steps.json 读取唯一源，不能用普通静态目录替代。演示检查寻限步数预算，按 125 Hz 的十倍速估算，不模拟实际开关释放时刻、低速脱离、加减速或超时，不向设备发指令。
 
 ## 急停和恢复
 
